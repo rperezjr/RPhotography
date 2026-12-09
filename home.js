@@ -1,10 +1,31 @@
 /**
  * RPhotography - Home Page Controller
- * Renders match cards with search filtering and sorting options (Newest, Oldest, Name).
+ * Renders Monett Soccer match cards with search filtering and sorting options (Newest, Oldest, Name).
  */
 
 const JSON_URL = 'images/drive_ids.json';
+const MONETT_PREFIX = 'Monett Soccer/';
+const SPORTING_PREFIX = 'Sporting Springfield/';
+
 let allMatches = [];
+
+function isMonettSoccerKey(key) {
+  const raw = String(key || '').trim();
+  if (!raw.startsWith(MONETT_PREFIX)) return false;
+  if (raw.startsWith(SPORTING_PREFIX)) return false;
+  if (raw.toLowerCase().includes('sporting springfield')) return false;
+  return true;
+}
+
+function stripFolderPrefix(rawTitle) {
+  const clean = String(rawTitle || '').trim();
+  const withoutMonett = clean.startsWith(MONETT_PREFIX)
+    ? clean.slice(MONETT_PREFIX.length)
+    : clean;
+  return withoutMonett.includes('/')
+    ? withoutMonett.slice(withoutMonett.lastIndexOf('/') + 1).trim()
+    : withoutMonett.trim();
+}
 
 document.addEventListener('DOMContentLoaded', async () => {
   const container = document.getElementById('home-match-cards');
@@ -25,23 +46,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.warn('Could not load Google Drive ID mappings.', err);
   }
 
-  const matchTitles = Object.keys(matchDataMap);
+  const monettKeys = Object.keys(matchDataMap).filter(isMonettSoccerKey);
 
-  if (matchTitles.length === 0) {
-    container.innerHTML = '<div class="empty-state">No matches found.</div>';
+  if (monettKeys.length === 0) {
+    container.innerHTML = '<div class="empty-state">No Monett Soccer matches found.</div>';
     return;
   }
 
   // Preserve initial order from JSON (Apps Script sends Newest-First)
-  allMatches = matchTitles.map((title, originalIndex) => {
-    const fileIdsMap = matchDataMap[title];
+  allMatches = monettKeys.map((rawKey, originalIndex) => {
+    const fileIdsMap = matchDataMap[rawKey] || {};
     const filenames = Object.keys(fileIdsMap).filter(name => !name.startsWith('.')).sort();
     const coverFileName = filenames[0];
     const fileId = fileIdsMap[coverFileName];
     const imageUrl = fileId ? `https://lh3.googleusercontent.com/d/${fileId}` : '';
-    const matchId = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+    const displayTitle = stripFolderPrefix(rawKey) || rawKey;
+    const matchId = rawKey.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 
-    return { title, matchId, imageUrl, count: filenames.length, originalIndex };
+    return {
+      rawKey,
+      title: displayTitle,
+      matchId,
+      imageUrl,
+      count: filenames.length,
+      originalIndex
+    };
   });
 
   updateAndRender();
@@ -53,12 +82,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 function updateAndRender() {
   const searchInput = document.getElementById('home-search-input');
   const sortSelect = document.getElementById('home-sort-select');
-  
+
   const searchTerm = searchInput ? searchInput.value.toLowerCase().trim() : '';
   const sortValue = sortSelect ? sortSelect.value : 'newest';
 
-  // 1. Filter by search term
-  let filtered = allMatches.filter(m => m.title.toLowerCase().includes(searchTerm));
+  // 1. Filter by search term (matches clean title or raw folder key)
+  let filtered = allMatches.filter(
+    m =>
+      m.title.toLowerCase().includes(searchTerm) ||
+      m.rawKey.toLowerCase().includes(searchTerm)
+  );
 
   // 2. Sort results
   filtered.sort((a, b) => {

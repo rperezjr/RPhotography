@@ -1,178 +1,320 @@
-const DATA_URL = "images/drive_ids.json";
-const TEAM_PREFIX = "Sporting Springfield/";
-const GRID_URL = (id) => `https://lh3.googleusercontent.com/d/${id}=w900`;
-const FULL_URL = (id) => `https://lh3.googleusercontent.com/d/${id}=w2000`;
+/**
+ * RPhotography - Sporting Springfield Gallery Engine
+ * Pulls photos dynamically for Sporting Springfield folders from drive_ids.json
+ */
 
-let allMatches = {};
-let activePhotos = [];
-let currentIndex = 0;
+const JSON_URL = 'images/drive_ids.json';
+const SPORTING_PREFIX = 'Sporting Springfield/';
+const MONETT_PREFIX = 'Monett Soccer/';
 
-const filterEl = document.getElementById("gallery-match-filter");
-const titleEl = document.getElementById("gallery-title");
-const countEl = document.getElementById("gallery-count");
-const gridEl = document.getElementById("gallery-grid");
-const modal = document.getElementById("lightbox-modal");
-const modalImg = document.getElementById("lightbox-img");
-const counterEl = document.getElementById("lightbox-counter");
+let MATCH_DATA_MAP = {};
+let MATCH_LIST = [];
+let currentMatch = null;
+let loadedImagesMap = new Map();
+let currentGalleryList = [];
+let filteredGalleryList = [];
+let activeIndex = 0;
+let lightboxSlots = [];
 
-function formatMatchLabel(key) {
-  return key.startsWith(TEAM_PREFIX) ? key.slice(TEAM_PREFIX.length) : key;
+const gallery = document.getElementById('gallery');
+const syncStatus = document.getElementById('sync-status');
+const matchSelect = document.getElementById('match-select');
+const gameTitleInput = document.getElementById('game-title-input');
+const updateTitleBtn = document.getElementById('update-title-btn');
+const displayGameTitle = document.getElementById('display-game-title');
+const photoCountBadge = document.getElementById('photo-count-badge');
+
+const lightbox = document.getElementById('lightbox');
+const lightboxCaption = document.getElementById('lightbox-caption');
+const lightboxClose = document.getElementById('lightbox-close');
+const lightboxPrev = document.getElementById('lightbox-prev');
+const lightboxNext = document.getElementById('lightbox-next');
+
+function isSportingSpringfieldKey(key) {
+  const raw = String(key || '').trim();
+  if (!raw.startsWith(SPORTING_PREFIX)) return false;
+  if (raw.startsWith(MONETT_PREFIX)) return false;
+  if (raw.toLowerCase().includes('monett soccer')) return false;
+  return true;
 }
 
-function normalizePhotos(fileMap) {
-  if (!fileMap || typeof fileMap !== "object") return [];
+function slugifyMatch(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+}
 
-  if (Array.isArray(fileMap)) {
-    return fileMap
-      .map((item, i) =>
-        typeof item === "string"
-          ? [`Photo ${i + 1}`, item]
-          : [item && (item.name || item.fileName || `Photo ${i + 1}`), item && item.id]
-      )
-      .filter(([fileName, id]) => Boolean(id) && !String(fileName).startsWith("._"));
+function stripFolderPrefix(rawTitle) {
+  const clean = String(rawTitle || '').trim();
+  const withoutSporting = clean.startsWith(SPORTING_PREFIX)
+    ? clean.slice(SPORTING_PREFIX.length)
+    : clean;
+  return withoutSporting.includes('/')
+    ? withoutSporting.slice(withoutSporting.lastIndexOf('/') + 1).trim()
+    : withoutSporting.trim();
+}
+
+function buildFullUrl(fileId) {
+  return fileId ? `https://lh3.googleusercontent.com/d/${fileId}=w1600` : '';
+}
+
+function buildThumbUrl(fileId) {
+  return fileId ? `https://drive.google.com/thumbnail?id=${fileId}&sz=w1000` : '';
+}
+
+async function loadDriveMappings() {
+  try {
+    const res = await fetch(`${JSON_URL}?v=${Date.now()}`, { cache: 'no-store' });
+    if (res.ok) {
+      MATCH_DATA_MAP = await res.json();
+
+      MATCH_LIST = Object.keys(MATCH_DATA_MAP)
+        .filter(isSportingSpringfieldKey)
+        .sort((a, b) => stripFolderPrefix(a).localeCompare(stripFolderPrefix(b)))
+        .map(rawKey => {
+          const displayTitle = stripFolderPrefix(rawKey) || rawKey;
+          return {
+            id: slugifyMatch(rawKey),
+            rawKey,
+            title: displayTitle,
+            filesMap: MATCH_DATA_MAP[rawKey] || {}
+          };
+        });
+    }
+  } catch (e) {
+    console.warn('Could not load drive_ids.json', e);
   }
+}
 
-  return Object.entries(fileMap).filter(
-    ([fileName, id]) => Boolean(id) && !String(fileName).startsWith("._")
+function resolveInitialMatch() {
+  const params = new URLSearchParams(window.location.search);
+  const rawMatch = (params.get('match') || '').trim();
+  if (!rawMatch) return MATCH_LIST[0];
+
+  const normalizedSlug = slugifyMatch(rawMatch);
+  return (
+    MATCH_LIST.find(
+      m =>
+        m.rawKey === rawMatch ||
+        m.rawKey.toLowerCase() === rawMatch.toLowerCase() ||
+        m.title.toLowerCase() === rawMatch.toLowerCase() ||
+        m.id === rawMatch ||
+        m.id === normalizedSlug
+    ) || MATCH_LIST[0]
   );
 }
 
-async function initSportingGallery() {
-  if (!gridEl || !filterEl || !titleEl || !countEl) return;
+function initializeMatchDropdown() {
+  if (!matchSelect || MATCH_LIST.length === 0) return;
 
-  try {
-    const res = await fetch(`${DATA_URL}?t=${Date.now()}`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+  matchSelect.innerHTML = '';
+  MATCH_LIST.forEach(match => {
+    const opt = document.createElement('option');
+    opt.value = match.id;
+    opt.textContent = match.title;
+    if (match.id === currentMatch?.id) opt.selected = true;
+    matchSelect.appendChild(opt);
+  });
 
-    allMatches = {};
-    Object.entries(data).forEach(([key, fileMap]) => {
-      if (!key.startsWith(TEAM_PREFIX)) return;
-      const photos = normalizePhotos(fileMap);
-      if (photos.length > 0) {
-        allMatches[key] = photos;
-      }
-    });
-
-    const keys = Object.keys(allMatches);
-    filterEl.innerHTML = "";
-
-    if (!keys.length) {
-      titleEl.textContent = "Sporting Springfield Gallery";
-      countEl.textContent = "0 photos";
-      gridEl.innerHTML = `<p class="empty-state">No Sporting Springfield photos synced yet.</p>`;
-      return;
+  matchSelect.addEventListener('change', (e) => {
+    const selected = MATCH_LIST.find(m => m.id === e.target.value);
+    if (selected) {
+      window.history.replaceState({}, '', `sporting-gallery.html?match=${encodeURIComponent(selected.id)}`);
+      loadMatchPhotos(selected);
     }
-
-    keys.forEach((key) => {
-      const opt = document.createElement("option");
-      opt.value = key;
-      opt.textContent = formatMatchLabel(key);
-      filterEl.appendChild(opt);
-    });
-
-    const params = new URLSearchParams(window.location.search);
-    const requested = params.get("match");
-    const initialKey = requested && allMatches[requested] ? requested : keys[0];
-
-    filterEl.value = initialKey;
-    renderMatch(initialKey);
-
-    filterEl.addEventListener("change", (e) => {
-      const selected = e.target.value;
-      const url = new URL(window.location);
-      url.searchParams.set("match", selected);
-      window.history.replaceState({}, "", url);
-      renderMatch(selected);
-    });
-  } catch (err) {
-    console.error("Failed to initialize Sporting Springfield gallery:", err);
-    titleEl.textContent = "Sporting Springfield Gallery";
-    countEl.textContent = "0 photos";
-    gridEl.innerHTML = `<p class="empty-state">Unable to load gallery data.</p>`;
-  }
+  });
 }
 
-function renderMatch(key) {
-  activePhotos = allMatches[key] || [];
-  const label = formatMatchLabel(key);
-  titleEl.textContent = label;
-  countEl.textContent = `${activePhotos.length} ${activePhotos.length === 1 ? "photo" : "photos"}`;
-  gridEl.innerHTML = "";
+async function loadMatchPhotos(match) {
+  currentMatch = match;
+  if (!currentMatch) return;
 
-  if (!activePhotos.length) {
-    gridEl.innerHTML = `<p class="empty-state">No photos in this match.</p>`;
+  if (displayGameTitle) displayGameTitle.textContent = currentMatch.title;
+  if (matchSelect) matchSelect.value = currentMatch.id;
+
+  if (gallery) {
+    gallery.innerHTML = '<div class="empty-state" id="empty-state">Loading match photos...</div>';
+  }
+  loadedImagesMap.clear();
+  currentGalleryList = [];
+  filteredGalleryList = [];
+
+  if (photoCountBadge) photoCountBadge.textContent = '0 Photos';
+  if (syncStatus) syncStatus.textContent = `Loading ${currentMatch.title}...`;
+
+  const filenames = Object.keys(currentMatch.filesMap)
+    .filter(name => !name.startsWith('.'))
+    .sort((a, b) => {
+      const numA = parseInt(a.replace(/[^0-9]/g, ''), 10) || 0;
+      const numB = parseInt(b.replace(/[^0-9]/g, ''), 10) || 0;
+      return numA - numB;
+    });
+
+  if (filenames.length === 0) {
+    if (gallery) {
+      gallery.innerHTML = '<div class="empty-state" id="empty-state">No photos found for this match.</div>';
+    }
+    if (syncStatus) syncStatus.textContent = 'No photos available';
     return;
   }
 
-  const fragment = document.createDocumentFragment();
-  activePhotos.forEach(([fileName, id], idx) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "photo-card";
-    btn.setAttribute("aria-label", `View ${fileName}`);
-
-    const img = document.createElement("img");
-    img.src = GRID_URL(id);
-    img.alt = `${label} - ${fileName}`;
-    img.loading = "lazy";
-    img.decoding = "async";
-
-    btn.appendChild(img);
-    btn.addEventListener("click", () => openLightbox(idx));
-    fragment.appendChild(btn);
+  currentGalleryList = filenames.map(filename => {
+    const photoNum = parseInt(filename.replace(/[^0-9]/g, ''), 10) || 0;
+    const fileId = String(currentMatch.filesMap[filename] || '').trim();
+    return {
+      filename,
+      fileId,
+      fullUrl: buildFullUrl(fileId),
+      thumbUrl: buildThumbUrl(fileId),
+      fallbackUrl: fileId ? `https://lh3.googleusercontent.com/d/${fileId}` : '',
+      photoNum
+    };
   });
 
-  gridEl.appendChild(fragment);
+  if (gallery) gallery.innerHTML = '';
+
+  currentGalleryList.forEach((item, index) => {
+    const cardElement = createPhotoCard(item, index < 6);
+    loadedImagesMap.set(item.filename, cardElement);
+    if (gallery) gallery.appendChild(cardElement);
+  });
+
+  filterGallery();
+  if (syncStatus) {
+    syncStatus.textContent = `Google Drive Sync Active (${currentGalleryList.length} Photos Loaded)`;
+  }
 }
 
-function openLightbox(idx) {
-  if (!activePhotos.length || !modal) return;
-  currentIndex = idx;
-  updateLightbox();
-  modal.classList.remove("hidden");
-  document.body.style.overflow = "hidden";
+function filterGallery() {
+  const searchTerm = gameTitleInput ? gameTitleInput.value.toLowerCase().trim() : '';
+  filteredGalleryList = currentGalleryList.filter(
+    item => searchTerm === '' || item.photoNum.toString().includes(searchTerm)
+  );
+
+  const visibleNames = new Set(filteredGalleryList.map(item => item.filename));
+  loadedImagesMap.forEach((cardElement, filename) => {
+    cardElement.style.display = visibleNames.has(filename) ? '' : 'none';
+  });
+
+  if (photoCountBadge) {
+    photoCountBadge.textContent = `${filteredGalleryList.length} Photos`;
+  }
+}
+
+if (gameTitleInput) gameTitleInput.addEventListener('input', filterGallery);
+if (updateTitleBtn) updateTitleBtn.addEventListener('click', filterGallery);
+
+function createPhotoCard(item, isTopRow) {
+  const { filename, fullUrl, thumbUrl, fallbackUrl, photoNum } = item;
+  const card = document.createElement('div');
+  card.className = 'photo-card';
+  card.dataset.filename = filename;
+
+  const img = document.createElement('img');
+  img.loading = isTopRow ? 'eager' : 'lazy';
+  img.decoding = 'async';
+  img.alt = `Shot ${photoNum}`;
+
+  const candidates = [thumbUrl, fallbackUrl, fullUrl].filter(Boolean);
+  let candidateIdx = 0;
+
+  function tryNextImage() {
+    if (candidateIdx >= candidates.length) {
+      card.remove();
+      currentGalleryList = currentGalleryList.filter(entry => entry.filename !== filename);
+      loadedImagesMap.delete(filename);
+      filterGallery();
+      return;
+    }
+    img.src = candidates[candidateIdx++];
+  }
+
+  img.addEventListener('error', tryNextImage);
+  tryNextImage();
+
+  card.appendChild(img);
+  card.addEventListener('click', () => {
+    const index = filteredGalleryList.findIndex(entry => entry.filename === filename);
+    if (index !== -1) openLightbox(index);
+  });
+
+  return card;
+}
+
+function initLightboxSlots() {
+  lightboxSlots = [
+    { offset: -2, isCenter: false, img: document.getElementById('card-far-left')?.querySelector('img') },
+    { offset: -1, isCenter: false, img: document.getElementById('card-left')?.querySelector('img') },
+    { offset: 0,  isCenter: true,  img: document.getElementById('card-center')?.querySelector('img') },
+    { offset: 1,  isCenter: false, img: document.getElementById('card-right')?.querySelector('img') },
+    { offset: 2,  isCenter: false, img: document.getElementById('card-far-right')?.querySelector('img') }
+  ].filter(slot => slot.img !== null);
+}
+
+function openLightbox(index) {
+  activeIndex = index;
+  updateLightboxContent();
+  if (lightbox) {
+    lightbox.classList.add('active');
+    document.body.style.overflow = 'hidden';
+  }
 }
 
 function closeLightbox() {
-  if (!modal) return;
-  modal.classList.add("hidden");
-  document.body.style.overflow = "";
+  if (lightbox) {
+    lightbox.classList.remove('active');
+    document.body.style.overflow = '';
+  }
 }
 
-function updateLightbox() {
-  if (!activePhotos.length || !modalImg || !counterEl) return;
-  const [fileName, id] = activePhotos[currentIndex];
-  modalImg.src = FULL_URL(id);
-  modalImg.alt = fileName;
-  counterEl.textContent = `${currentIndex + 1} / ${activePhotos.length}`;
-}
+function updateLightboxContent() {
+  const total = filteredGalleryList.length;
+  if (total === 0) return;
+  const getIdx = (offset) => (activeIndex + offset + total) % total;
 
-function step(delta) {
-  if (!activePhotos.length) return;
-  currentIndex = (currentIndex + delta + activePhotos.length) % activePhotos.length;
-  updateLightbox();
-}
-
-const closeBtn = document.getElementById("lightbox-close");
-const prevBtn = document.getElementById("lightbox-prev");
-const nextBtn = document.getElementById("lightbox-next");
-
-if (closeBtn) closeBtn.addEventListener("click", closeLightbox);
-if (prevBtn) prevBtn.addEventListener("click", () => step(-1));
-if (nextBtn) nextBtn.addEventListener("click", () => step(1));
-
-if (modal) {
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) closeLightbox();
+  lightboxSlots.forEach(slot => {
+    const item = filteredGalleryList[getIdx(slot.offset)];
+    if (!item) return;
+    slot.img.src = item.fullUrl || item.thumbUrl;
   });
+
+  if (lightboxCaption && filteredGalleryList[activeIndex]) {
+    lightboxCaption.textContent = `Shot #${filteredGalleryList[activeIndex].photoNum} (${activeIndex + 1} of ${total})`;
+  }
 }
 
-document.addEventListener("keydown", (e) => {
-  if (!modal || modal.classList.contains("hidden")) return;
-  if (e.key === "Escape") closeLightbox();
-  if (e.key === "ArrowLeft") step(-1);
-  if (e.key === "ArrowRight") step(1);
+function showPrevPhoto() {
+  if (filteredGalleryList.length === 0) return;
+  activeIndex = (activeIndex - 1 + filteredGalleryList.length) % filteredGalleryList.length;
+  updateLightboxContent();
+}
+
+function showNextPhoto() {
+  if (filteredGalleryList.length === 0) return;
+  activeIndex = (activeIndex + 1) % filteredGalleryList.length;
+  updateLightboxContent();
+}
+
+if (lightboxClose) lightboxClose.addEventListener('click', closeLightbox);
+if (lightboxPrev) lightboxPrev.addEventListener('click', (e) => { e.stopPropagation(); showPrevPhoto(); });
+if (lightboxNext) lightboxNext.addEventListener('click', (e) => { e.stopPropagation(); showNextPhoto(); });
+
+document.addEventListener('keydown', (e) => {
+  if (!lightbox || !lightbox.classList.contains('active')) return;
+  if (e.key === 'Escape') closeLightbox();
+  if (e.key === 'ArrowLeft') showPrevPhoto();
+  if (e.key === 'ArrowRight') showNextPhoto();
 });
 
-initSportingGallery();
+document.addEventListener('DOMContentLoaded', async () => {
+  initLightboxSlots();
+  await loadDriveMappings();
+  if (MATCH_LIST.length > 0) {
+    currentMatch = resolveInitialMatch();
+    initializeMatchDropdown();
+    loadMatchPhotos(currentMatch);
+  } else if (gallery) {
+    gallery.innerHTML = '<div class="empty-state">No Sporting Springfield match folders found in Google Drive.</div>';
+  }
+});

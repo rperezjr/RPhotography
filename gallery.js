@@ -13,7 +13,6 @@ let currentGalleryList = [];
 let filteredGalleryList = [];
 let activeIndex = 0;
 let lightboxSlots = [];
-const preloadedCache = new Set();
 
 const gallery = document.getElementById('gallery');
 const syncStatus = document.getElementById('sync-status');
@@ -29,16 +28,48 @@ const lightboxClose = document.getElementById('lightbox-close');
 const lightboxPrev = document.getElementById('lightbox-prev');
 const lightboxNext = document.getElementById('lightbox-next');
 
+function slugifyMatch(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+}
+
+function stripFolderPrefix(rawTitle) {
+  const clean = String(rawTitle || '').trim();
+  const withoutMonett = clean.startsWith('Monett Soccer/')
+    ? clean.slice('Monett Soccer/'.length)
+    : clean;
+  return withoutMonett.includes('/')
+    ? withoutMonett.slice(withoutMonett.lastIndexOf('/') + 1).trim()
+    : withoutMonett.trim();
+}
+
+function buildFullUrl(fileId) {
+  return fileId ? `https://lh3.googleusercontent.com/d/${fileId}=w1600` : '';
+}
+
+function buildThumbUrl(fileId) {
+  return fileId ? `https://drive.google.com/thumbnail?id=${fileId}&sz=w1000` : '';
+}
+
 async function loadDriveMappings() {
   try {
-    const res = await fetch(`${JSON_URL}?v=${Date.now()}`);
+    const res = await fetch(`${JSON_URL}?v=${Date.now()}`, { cache: 'no-store' });
     if (res.ok) {
       MATCH_DATA_MAP = await res.json();
-      
-      MATCH_LIST = Object.keys(MATCH_DATA_MAP).sort().map(title => {
-        const id = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-        return { id, title, filesMap: MATCH_DATA_MAP[title] };
-      });
+
+      MATCH_LIST = Object.keys(MATCH_DATA_MAP)
+        .sort((a, b) => stripFolderPrefix(a).localeCompare(stripFolderPrefix(b)))
+        .map(rawKey => {
+          const displayTitle = stripFolderPrefix(rawKey) || rawKey;
+          return {
+            id: slugifyMatch(rawKey),
+            rawKey,
+            title: displayTitle,
+            filesMap: MATCH_DATA_MAP[rawKey] || {}
+          };
+        });
     }
   } catch (e) {
     console.warn('Could not load drive_ids.json', e);
@@ -47,13 +78,25 @@ async function loadDriveMappings() {
 
 function resolveInitialMatch() {
   const params = new URLSearchParams(window.location.search);
-  const matchId = params.get('match');
-  return MATCH_LIST.find(m => m.id === matchId) || MATCH_LIST[0];
+  const rawMatch = (params.get('match') || '').trim();
+  if (!rawMatch) return MATCH_LIST[0];
+
+  const normalizedSlug = slugifyMatch(rawMatch);
+  return (
+    MATCH_LIST.find(
+      m =>
+        m.rawKey === rawMatch ||
+        m.rawKey.toLowerCase() === rawMatch.toLowerCase() ||
+        m.title.toLowerCase() === rawMatch.toLowerCase() ||
+        m.id === rawMatch ||
+        m.id === normalizedSlug
+    ) || MATCH_LIST[0]
+  );
 }
 
 function initializeMatchDropdown() {
   if (!matchSelect || MATCH_LIST.length === 0) return;
-  
+
   matchSelect.innerHTML = '';
   MATCH_LIST.forEach(match => {
     const opt = document.createElement('option');
@@ -75,17 +118,19 @@ function initializeMatchDropdown() {
 async function loadMatchPhotos(match) {
   currentMatch = match;
   if (!currentMatch) return;
-  
+
   if (displayGameTitle) displayGameTitle.textContent = currentMatch.title;
   if (matchSelect) matchSelect.value = currentMatch.id;
-  
-  gallery.innerHTML = '<div class="empty-state" id="empty-state">Loading match photos...</div>';
+
+  if (gallery) {
+    gallery.innerHTML = '<div class="empty-state" id="empty-state">Loading match photos...</div>';
+  }
   loadedImagesMap.clear();
   currentGalleryList = [];
   filteredGalleryList = [];
 
   if (photoCountBadge) photoCountBadge.textContent = '0 Photos';
-  if (syncStatus) syncStatus.textContent = `Loading ${match.title}...`;
+  if (syncStatus) syncStatus.textContent = `Loading ${currentMatch.title}...`;
 
   const filenames = Object.keys(currentMatch.filesMap)
     .filter(name => !name.startsWith('.'))
@@ -96,52 +141,90 @@ async function loadMatchPhotos(match) {
     });
 
   if (filenames.length === 0) {
-    gallery.innerHTML = '<div class="empty-state" id="empty-state">No photos found for this match.</div>';
+    if (gallery) {
+      gallery.innerHTML = '<div class="empty-state" id="empty-state">No photos found for this match.</div>';
+    }
     if (syncStatus) syncStatus.textContent = 'No photos available';
     return;
   }
 
   currentGalleryList = filenames.map(filename => {
     const photoNum = parseInt(filename.replace(/[^0-9]/g, ''), 10) || 0;
-    const fileId = currentMatch.filesMap[filename];
-    const fullUrl = fileId ? `https://lh3.googleusercontent.com/d/${fileId}` : '';
-    return { filename, fullUrl, thumbUrl: fullUrl, photoNum };
+    const fileId = String(currentMatch.filesMap[filename] || '').trim();
+    return {
+      filename,
+      fileId,
+      fullUrl: buildFullUrl(fileId),
+      thumbUrl: buildThumbUrl(fileId),
+      fallbackUrl: fileId ? `https://lh3.googleusercontent.com/d/${fileId}` : '',
+      photoNum
+    };
   });
 
-  gallery.innerHTML = '';
+  if (gallery) gallery.innerHTML = '';
 
   currentGalleryList.forEach((item, index) => {
-    const cardElement = createPhotoCard(item.filename, item.fullUrl, item.thumbUrl, item.photoNum, index < 6);
+    const cardElement = createPhotoCard(item, index < 6);
     loadedImagesMap.set(item.filename, cardElement);
-    gallery.appendChild(cardElement);
+    if (gallery) gallery.appendChild(cardElement);
   });
 
   filterGallery();
-  if (syncStatus) syncStatus.textContent = `Google Drive Sync Active (${currentGalleryList.length} Photos Loaded)`;
+  if (syncStatus) {
+    syncStatus.textContent = `Google Drive Sync Active (${currentGalleryList.length} Photos Loaded)`;
+  }
 }
 
 function filterGallery() {
   const searchTerm = gameTitleInput ? gameTitleInput.value.toLowerCase().trim() : '';
-  filteredGalleryList = currentGalleryList.filter(item => searchTerm === '' || item.photoNum.toString().includes(searchTerm));
+  filteredGalleryList = currentGalleryList.filter(
+    item => searchTerm === '' || item.photoNum.toString().includes(searchTerm)
+  );
 
+  const visibleNames = new Set(filteredGalleryList.map(item => item.filename));
   loadedImagesMap.forEach((cardElement, filename) => {
-    cardElement.style.display = filteredGalleryList.some(item => item.filename === filename) ? '' : 'none';
+    cardElement.style.display = visibleNames.has(filename) ? '' : 'none';
   });
 
-  if (photoCountBadge) photoCountBadge.textContent = `${filteredGalleryList.length} Photos`;
+  if (photoCountBadge) {
+    photoCountBadge.textContent = `${filteredGalleryList.length} Photos`;
+  }
 }
 
 if (gameTitleInput) gameTitleInput.addEventListener('input', filterGallery);
 if (updateTitleBtn) updateTitleBtn.addEventListener('click', filterGallery);
 
-function createPhotoCard(filename, fullUrl, thumbUrl, photoNum, isTopRow) {
+function createPhotoCard(item, isTopRow) {
+  const { filename, fullUrl, thumbUrl, fallbackUrl, photoNum } = item;
   const card = document.createElement('div');
   card.className = 'photo-card';
   card.dataset.filename = filename;
-  
-  card.innerHTML = `<img src="${thumbUrl}" loading="${isTopRow ? 'eager' : 'lazy'}" decoding="async" alt="Shot ${photoNum}" onerror="this.closest('.photo-card').remove();"/>`;
+
+  const img = document.createElement('img');
+  img.loading = isTopRow ? 'eager' : 'lazy';
+  img.decoding = 'async';
+  img.alt = `Shot ${photoNum}`;
+
+  const candidates = [thumbUrl, fallbackUrl, fullUrl].filter(Boolean);
+  let candidateIdx = 0;
+
+  function tryNextImage() {
+    if (candidateIdx >= candidates.length) {
+      card.remove();
+      currentGalleryList = currentGalleryList.filter(entry => entry.filename !== filename);
+      loadedImagesMap.delete(filename);
+      filterGallery();
+      return;
+    }
+    img.src = candidates[candidateIdx++];
+  }
+
+  img.addEventListener('error', tryNextImage);
+  tryNextImage();
+
+  card.appendChild(img);
   card.addEventListener('click', () => {
-    const index = filteredGalleryList.findIndex(item => item.filename === filename);
+    const index = filteredGalleryList.findIndex(entry => entry.filename === filename);
     if (index !== -1) openLightbox(index);
   });
 
@@ -182,7 +265,7 @@ function updateLightboxContent() {
   lightboxSlots.forEach(slot => {
     const item = filteredGalleryList[getIdx(slot.offset)];
     if (!item) return;
-    slot.img.src = item.fullUrl;
+    slot.img.src = item.fullUrl || item.thumbUrl;
   });
 
   if (lightboxCaption && filteredGalleryList[activeIndex]) {
@@ -220,7 +303,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     currentMatch = resolveInitialMatch();
     initializeMatchDropdown();
     loadMatchPhotos(currentMatch);
-  } else {
-    if (gallery) gallery.innerHTML = '<div class="empty-state">No match folders found in Google Drive.</div>';
+  } else if (gallery) {
+    gallery.innerHTML = '<div class="empty-state">No match folders found in Google Drive.</div>';
   }
 });

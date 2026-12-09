@@ -1,193 +1,145 @@
-const DATA_URL = "images/drive_ids.json";
-const TEAM_PREFIX = "Sporting Springfield/";
+/**
+ * RPhotography - Sporting Springfield Home Controller
+ * Renders Sporting Springfield match cards with search filtering and sorting options.
+ */
 
-const cardsContainer = document.getElementById("home-match-cards");
-const searchInput = document.getElementById("home-search-input");
-const sortSelect = document.getElementById("home-sort-select");
+const JSON_URL = 'images/drive_ids.json';
+const SPORTING_PREFIX = 'Sporting Springfield/';
+const MONETT_PREFIX = 'Monett Soccer/';
 
-let allSportingMatches = [];
+let allMatches = [];
 
-function buildPhotoUrls(id) {
-  const cleanId = String(id || "").trim();
-  if (!cleanId) return [];
-  return [
-    `https://lh3.googleusercontent.com/d/${cleanId}=w1200`,
-    `https://drive.google.com/thumbnail?id=${cleanId}&sz=w1200`
-  ];
+function isSportingSpringfieldKey(key) {
+  const raw = String(key || '').trim();
+  if (!raw.startsWith(SPORTING_PREFIX)) return false;
+  if (raw.startsWith(MONETT_PREFIX)) return false;
+  if (raw.toLowerCase().includes('monett soccer')) return false;
+  return true;
 }
 
-function extractPhotoEntries(items) {
-  if (!items) return [];
-
-  if (Array.isArray(items)) {
-    return items
-      .map((item, idx) => {
-        if (typeof item === "string") {
-          return { name: `Photo ${idx + 1}`, id: item.trim() };
-        }
-        if (item && typeof item === "object") {
-          return {
-            name: String(item.name || item.fileName || `Photo ${idx + 1}`).trim(),
-            id: String(item.id || item.fileId || "").trim()
-          };
-        }
-        return null;
-      })
-      .filter((entry) => entry && entry.id && !entry.name.startsWith("._"));
-  }
-
-  if (typeof items === "object") {
-    return Object.entries(items)
-      .filter(([fileName, id]) => Boolean(id) && !String(fileName).startsWith("._"))
-      .map(([fileName, id]) => ({
-        name: String(fileName).trim(),
-        id: String(id).trim()
-      }));
-  }
-
-  return [];
+function stripFolderPrefix(rawTitle) {
+  const clean = String(rawTitle || '').trim();
+  const withoutSporting = clean.startsWith(SPORTING_PREFIX)
+    ? clean.slice(SPORTING_PREFIX.length)
+    : clean;
+  return withoutSporting.includes('/')
+    ? withoutSporting.slice(withoutSporting.lastIndexOf('/') + 1).trim()
+    : withoutSporting.trim();
 }
 
-function attachCoverPhoto(img, entries, label) {
-  const sources = [];
-  entries.forEach((entry) => {
-    buildPhotoUrls(entry.id).forEach((url) => {
-      sources.push({ name: entry.name, id: entry.id, url });
-    });
-  });
+document.addEventListener('DOMContentLoaded', async () => {
+  const container = document.getElementById('home-match-cards');
+  const searchInput = document.getElementById('home-search-input');
+  const sortSelect = document.getElementById('home-sort-select');
+  if (!container) return;
 
-  if (!sources.length) {
-    img.alt = `${label} Preview`;
-    return;
-  }
+  container.innerHTML = '<div class="empty-state">Loading Sporting Springfield matches from Google Drive...</div>';
 
-  let currentIndex = 0;
-
-  function loadNextSource() {
-    if (currentIndex >= sources.length) {
-      img.alt = `${label} Preview`;
-      return;
-    }
-    const next = sources[currentIndex++];
-    img.src = next.url;
-  }
-
-  img.addEventListener("error", loadNextSource);
-  loadNextSource();
-}
-
-function formatCardTitle(key, label) {
-  const cleanLabel = String(label || "").trim();
-  if (cleanLabel) {
-    return cleanLabel.includes("/")
-      ? cleanLabel.slice(cleanLabel.lastIndexOf("/") + 1).trim()
-      : cleanLabel;
-  }
-  const cleanKey = String(key || "").trim();
-  return cleanKey.includes("/")
-    ? cleanKey.slice(cleanKey.lastIndexOf("/") + 1).trim()
-    : cleanKey;
-}
-
-function renderMatchCards(matches) {
-  if (!cardsContainer) return;
-  cardsContainer.innerHTML = "";
-
-  if (!matches.length) {
-    cardsContainer.innerHTML = `<p class="empty-state">No matching Sporting Springfield matches found.</p>`;
-    return;
-  }
-
-  const fragment = document.createDocumentFragment();
-
-  matches.forEach(({ key, label, entries }) => {
-    const displayTitle = formatCardTitle(key, label);
-
-    const card = document.createElement("a");
-    card.className = "match-card";
-    card.href = `sporting-gallery.html?match=${encodeURIComponent(key)}`;
-
-    const img = document.createElement("img");
-    img.alt = `${displayTitle} Preview`;
-    img.loading = "lazy";
-    img.decoding = "async";
-    attachCoverPhoto(img, entries, displayTitle);
-
-    const info = document.createElement("div");
-    info.className = "match-card-info";
-
-    const title = document.createElement("div");
-    title.className = "match-card-title";
-    title.textContent = displayTitle;
-
-    const meta = document.createElement("div");
-    meta.className = "match-card-meta";
-    meta.textContent = `${entries.length} ${entries.length === 1 ? "Photo" : "Photos"} →`;
-
-    info.append(title, meta);
-    card.append(img, info);
-    fragment.appendChild(card);
-  });
-
-  cardsContainer.appendChild(fragment);
-}
-
-function applyFiltersAndSort() {
-  const query = (searchInput ? searchInput.value : "").trim().toLowerCase();
-  const sortMode = sortSelect ? sortSelect.value : "newest";
-
-  let filtered = allSportingMatches.filter(
-    (match) =>
-      !query ||
-      formatCardTitle(match.key, match.label).toLowerCase().includes(query) ||
-      match.key.toLowerCase().includes(query)
-  );
-
-  if (sortMode === "name") {
-    filtered = [...filtered].sort((a, b) =>
-      formatCardTitle(a.key, a.label).localeCompare(formatCardTitle(b.key, b.label))
-    );
-  } else if (sortMode === "oldest") {
-    filtered = [...filtered].reverse();
-  }
-
-  renderMatchCards(filtered);
-}
-
-async function initSportingHome() {
-  if (!cardsContainer) return;
+  let matchDataMap = {};
 
   try {
-    const res = await fetch(`${DATA_URL}?t=${Date.now()}`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-
-    allSportingMatches = Object.entries(data)
-      .filter(([key]) => key.startsWith(TEAM_PREFIX))
-      .map(([key, items]) => ({
-        key,
-        label: key.slice(TEAM_PREFIX.length).trim(),
-        entries: extractPhotoEntries(items)
-      }))
-      .filter((match) => match.entries.length > 0);
-
-    if (!allSportingMatches.length) {
-      cardsContainer.innerHTML = `<p class="empty-state">No Sporting Springfield matches found in drive_ids.json.</p>`;
-      return;
+    const res = await fetch(`${JSON_URL}?v=${Date.now()}`, { cache: 'no-store' });
+    if (res.ok) {
+      matchDataMap = await res.json();
     }
-
-    if (searchInput) searchInput.addEventListener("input", applyFiltersAndSort);
-    if (sortSelect) sortSelect.addEventListener("change", applyFiltersAndSort);
-
-    applyFiltersAndSort();
   } catch (err) {
-    console.error("Error loading Sporting Springfield matches:", err);
-    cardsContainer.innerHTML = `<p class="empty-state">Unable to load Sporting Springfield matches: ${err.message}</p>`;
+    console.warn('Could not load Google Drive ID mappings.', err);
   }
+
+  const sportingKeys = Object.keys(matchDataMap).filter(isSportingSpringfieldKey);
+
+  if (sportingKeys.length === 0) {
+    container.innerHTML = '<div class="empty-state">No Sporting Springfield matches found.</div>';
+    return;
+  }
+
+  // Preserve initial order from JSON (Apps Script sends Newest-First)
+  allMatches = sportingKeys.map((rawKey, originalIndex) => {
+    const fileIdsMap = matchDataMap[rawKey] || {};
+    const filenames = Object.keys(fileIdsMap).filter(name => !name.startsWith('.')).sort();
+    const coverFileName = filenames[0];
+    const fileId = fileIdsMap[coverFileName];
+    const imageUrl = fileId ? `https://lh3.googleusercontent.com/d/${fileId}` : '';
+    const displayTitle = stripFolderPrefix(rawKey) || rawKey;
+    const matchId = rawKey.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+
+    return {
+      rawKey,
+      title: displayTitle,
+      matchId,
+      imageUrl,
+      count: filenames.length,
+      originalIndex
+    };
+  });
+
+  updateAndRender();
+
+  if (searchInput) searchInput.addEventListener('input', updateAndRender);
+  if (sortSelect) sortSelect.addEventListener('change', updateAndRender);
+});
+
+function updateAndRender() {
+  const searchInput = document.getElementById('home-search-input');
+  const sortSelect = document.getElementById('home-sort-select');
+
+  const searchTerm = searchInput ? searchInput.value.toLowerCase().trim() : '';
+  const sortValue = sortSelect ? sortSelect.value : 'newest';
+
+  // 1. Filter by search term (matches clean title or raw folder key)
+  let filtered = allMatches.filter(
+    m =>
+      m.title.toLowerCase().includes(searchTerm) ||
+      m.rawKey.toLowerCase().includes(searchTerm)
+  );
+
+  // 2. Sort results
+  filtered.sort((a, b) => {
+    if (sortValue === 'newest') {
+      return a.originalIndex - b.originalIndex;
+    } else if (sortValue === 'oldest') {
+      return b.originalIndex - a.originalIndex;
+    } else if (sortValue === 'name') {
+      return a.title.localeCompare(b.title);
+    }
+    return 0;
+  });
+
+  renderMatches(filtered);
 }
 
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", initSportingHome);
-} else {
-  initSportingHome();
+function renderMatches(matches) {
+  const container = document.getElementById('home-match-cards');
+  if (!container) return;
+
+  if (matches.length === 0) {
+    container.innerHTML = '<div class="empty-state">No matching Sporting Springfield matches found.</div>';
+    return;
+  }
+
+  container.innerHTML = '';
+
+  matches.forEach(match => {
+    const card = document.createElement('a');
+    card.className = 'match-card home-card';
+    card.href = `sporting-gallery.html?match=${encodeURIComponent(match.matchId)}`;
+
+    card.innerHTML = `
+      <div class="match-card-thumb">
+        <img 
+          src="${match.imageUrl}" 
+          alt="${match.title} Preview" 
+          loading="lazy" 
+          decoding="async" 
+          onerror="this.parentElement.classList.add('thumb-fallback');" 
+        />
+      </div>
+      <div class="match-card-body">
+        <div class="match-card-title">${match.title}</div>
+        <div class="match-card-meta">${match.count} Photos →</div>
+      </div>
+    `;
+
+    container.appendChild(card);
+  });
 }
