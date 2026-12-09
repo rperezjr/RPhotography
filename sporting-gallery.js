@@ -33,7 +33,7 @@ function normalizePhotos(fileMap) {
   }
 
   return Object.entries(fileMap).filter(
-    ([fileName, id]) => Boolean(id) && !fileName.startsWith("._")
+    ([fileName, id]) => Boolean(id) && !String(fileName).startsWith("._")
   );
 }
 
